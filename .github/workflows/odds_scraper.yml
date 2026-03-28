@@ -1,0 +1,132 @@
+# ============================================================
+# OddsHarvester - Otomatik Spor Bahis Verisi Çekme Pipeline
+# ============================================================
+# Bu workflow, OddsHarvester (Playwright) kullanarak
+# oddsportal.com'dan futbol oran verilerini çeker.
+# Proxy üzerinden headless modda çalışır.
+# ============================================================
+
+name: "⚽ OddsHarvester Scraper"
+
+on:
+  # Her 2 saatte bir otomatik çalıştırma
+  schedule:
+    - cron: "0 */2 * * *"
+
+  # Manuel tetikleme (test ve özel çalıştırmalar için)
+  workflow_dispatch:
+    inputs:
+      date_override:
+        description: "Tarih override (YYYYMMDD formatı, boş = bugün)"
+        required: false
+        default: ""
+      preview_only:
+        description: "Hızlı mod: Sadece ortalama oranlar (preview-only)"
+        required: false
+        type: boolean
+        default: false
+      markets:
+        description: "Bahis marketleri (virgülle ayrılmış)"
+        required: false
+        default: "1x2,btts,over/under"
+
+jobs:
+  scrape-odds:
+    name: "🔄 Veri Çekme"
+    runs-on: ubuntu-latest
+    timeout-minutes: 330  # 5.5 saat max (dünya futbolu uzun sürebilir)
+
+    env:
+      # ── OddsHarvester Ortam Değişkenleri ──
+      OH_SPORT: "football"
+      OH_MARKETS: ${{ github.event.inputs.markets || '1x2,over/under' }}
+      OH_FORMAT: "json"
+      OH_HEADLESS: "true"
+
+      # ── Anti-Blokaj Ayarları ──
+      OH_CONCURRENCY: "2"
+      OH_REQUEST_DELAY: "2.5"
+
+      # ── Proxy (Almanya) ──
+      OH_PROXY_URL: ${{ secrets.PROXY_SERVER }}
+      OH_LOCALE: "de-DE"
+      OH_TIMEZONE: "Europe/Berlin"
+
+      # ── Playwright Ayarları ──
+      PLAYWRIGHT_TIMEOUT: "120000"
+
+    steps:
+      # ────────────────────────────────────
+      # 1. Repo'yu çek
+      # ────────────────────────────────────
+      - name: "📥 Checkout Repository"
+        uses: actions/checkout@v4
+
+      # ────────────────────────────────────
+      # 2. Python kurulumu
+      # ────────────────────────────────────
+      - name: "🐍 Setup Python 3.11"
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      # ────────────────────────────────────
+      # 3. Bağımlılıkları yükle
+      # ────────────────────────────────────
+      - name: "📦 Install Dependencies"
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      # ────────────────────────────────────
+      # 4. Playwright tarayıcı kurulumu
+      # ────────────────────────────────────
+      - name: "🌐 Install Playwright Chromium"
+        run: playwright install --with-deps chromium
+
+      # ────────────────────────────────────
+      # 5. OddsHarvester çalıştır
+      # ────────────────────────────────────
+      - name: "⚽ Scrape Odds Data"
+        run: python scripts/scrape_odds.py
+        env:
+          DATE_OVERRIDE: ${{ github.event.inputs.date_override }}
+          PREVIEW_ONLY: ${{ github.event.inputs.preview_only }}
+
+      # ────────────────────────────────────
+      # 6. Verileri Artifact olarak kaydet
+      # ────────────────────────────────────
+      - name: "📤 Upload Data Artifacts"
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: odds-data-${{ github.run_number }}-${{ github.run_attempt }}
+          path: data/
+          retention-days: 30
+          if-no-files-found: warn
+
+      # ────────────────────────────────────
+      # 7. Özet rapor
+      # ────────────────────────────────────
+      - name: "📊 Job Summary"
+        if: always()
+        run: |
+          echo "## ⚽ OddsHarvester Çalışma Raporu" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "| Bilgi | Değer |" >> $GITHUB_STEP_SUMMARY
+          echo "|-------|-------|" >> $GITHUB_STEP_SUMMARY
+          echo "| 🕐 Zaman | $(date -u '+%Y-%m-%d %H:%M UTC') |" >> $GITHUB_STEP_SUMMARY
+          echo "| 🏟️ Spor | $OH_SPORT |" >> $GITHUB_STEP_SUMMARY
+          echo "| 📈 Marketler | $OH_MARKETS |" >> $GITHUB_STEP_SUMMARY
+          echo "| 🌍 Proxy | $([ -n '${{ secrets.PROXY_SERVER }}' ] && echo 'Aktif ✅' || echo 'Yok ❌') |" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          if [ -d "data" ]; then
+            echo "### 📁 Üretilen Dosyalar" >> $GITHUB_STEP_SUMMARY
+            find data/ -type f -name "*.json" -o -name "*.csv" | while read f; do
+              size=$(du -h "$f" | cut -f1)
+              echo "- \`$f\` ($size)" >> $GITHUB_STEP_SUMMARY
+            done
+          else
+            echo "⚠️ Hiç veri dosyası üretilmedi." >> $GITHUB_STEP_SUMMARY
+          fi

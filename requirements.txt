@@ -1,0 +1,6 @@
+# OddsHarvester - Playwright tabanlı spor bahis verisi çekme aracı
+oddsharvester
+
+# Playwright (oddsharvester bağımlılığı olarak gelir,
+# ancak açıkça belirtiyoruz)
+playwright
